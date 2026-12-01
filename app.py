@@ -6,27 +6,82 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 st.set_page_config(
-    page_title="Stage Analysis Dashboard",
+    page_title="港股通階段分析儀表板 | Stage Analysis",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# --- Sidebar Configuration ---
-st.sidebar.header("⚙️ Chart & Strategy Settings")
-ticker = st.sidebar.text_input("Target Ticker (Yahoo Format)", value="0700.HK").strip().upper()
-benchmark = st.sidebar.text_input("RS Benchmark Ticker", value="2800.HK").strip().upper()
-period = st.sidebar.selectbox("Historical Lookback", options=["2y", "3y", "5y", "10y"], index=2)
+# --- 港股通代表股票字典（代號 -> 中文名稱） ---
+HK_CONNECT_STOCKS = {
+    "0700.HK": "騰訊控股",
+    "9988.HK": "阿里巴巴-W",
+    "3690.HK": "美團-W",
+    "1810.HK": "小米集團-W",
+    "9888.HK": "百度集團-SW",
+    "9618.HK": "京東集團-SW",
+    "9999.HK": "網易-S",
+    "1024.HK": "快手-W",
+    "0981.HK": "中芯國際",
+    "1211.HK": "比亞迪股份",
+    "2015.HK": "理想汽車-W",
+    "9868.HK": "小鵬汽車-W",
+    "0175.HK": "吉利汽車",
+    "2382.HK": "舜宇光學科技",
+    "0388.HK": "香港交易所",
+    "2318.HK": "中國平安",
+    "0939.HK": "建設銀行",
+    "1398.HK": "工商銀行",
+    "0941.HK": "中國移動",
+    "0883.HK": "中國海洋石油",
+    "1088.HK": "中國神華",
+    "1299.HK": "友邦保險",
+    "2269.HK": "藥明生物",
+    "1801.HK": "信達生物",
+    "2020.HK": "安踏體育",
+    "2331.HK": "李寧",
+    "9633.HK": "農夫山泉",
+}
 
-st.sidebar.subheader("Moving Averages & Slope")
-slope_lookback = st.sidebar.slider("30W/40W Slope Lookback (Weeks)", 2, 8, 4)
-atr_len = st.sidebar.slider("ATR Period (Weeks)", 5, 20, 10)
-atr_ext_warn = st.sidebar.slider("ATR Extension Warning (x ATR)", 1.5, 5.0, 3.0, 0.5)
-pb_weeks = st.sidebar.slider("Pullback Lookback (Weeks)", 2, 6, 3)
+WATCHLIST_PRESETS = {
+    "全部港股通精選 (27檔)": list(HK_CONNECT_STOCKS.keys()),
+    "港股通科技與 AI": ["0700.HK", "9988.HK", "3690.HK", "1810.HK", "9888.HK", "9618.HK", "9999.HK", "1024.HK"],
+    "港股通新能源與硬科技": ["0981.HK", "1211.HK", "2015.HK", "9868.HK", "0175.HK", "2382.HK"],
+    "港股通金融與高息中特估": ["0388.HK", "2318.HK", "0939.HK", "1398.HK", "0941.HK", "0883.HK", "1088.HK", "1299.HK"],
+    "港股通醫藥與消費": ["2269.HK", "1801.HK", "2020.HK", "2331.HK", "9633.HK"],
+}
 
-st.sidebar.subheader("Watchlist Screener")
-default_watchlist = "0700.HK, 9988.HK, 3690.HK, 1211.HK, 1810.HK, 0981.HK, 2318.HK, 0388.HK"
-watchlist_input = st.sidebar.text_area("Tickers (comma-separated)", value=default_watchlist, height=90)
+# --- 側邊欄設定 ---
+st.sidebar.header("⚙️ 圖表與港股通設定")
+
+preset_choice = st.sidebar.selectbox(
+    "快速選擇港股通清單",
+    options=list(WATCHLIST_PRESETS.keys()) + ["自訂輸入代號"],
+    index=0,
+)
+
+if preset_choice != "自訂輸入代號":
+    active_watchlist = WATCHLIST_PRESETS[preset_choice]
+    quick_options = [f"{sym} ({HK_CONNECT_STOCKS.get(sym, '')})" for sym in active_watchlist]
+    selected_label = st.sidebar.selectbox("選擇主圖分析標的", options=quick_options, index=0)
+    ticker = selected_label.split(" ")[0]
+else:
+    custom_raw = st.sidebar.text_area(
+        "輸入自訂代號（逗號分隔）",
+        value="0700.HK, 9988.HK, 3690.HK, 1211.HK, 1810.HK, 0981.HK",
+        height=80,
+    )
+    active_watchlist = [t.strip().upper() for t in custom_raw.split(",") if t.strip()]
+    ticker = st.sidebar.text_input("輸入主圖分析代號", value="0700.HK").strip().upper()
+
+benchmark = st.sidebar.text_input("RS 相對強弱基準標的", value="2800.HK").strip().upper()
+period = st.sidebar.selectbox("歷史回溯區間", options=["2y", "3y", "5y", "10y"], index=2)
+
+st.sidebar.subheader("均線與訊號參數")
+slope_lookback = st.sidebar.slider("30W/40W 斜率回溯週數", 2, 8, 4)
+atr_len = st.sidebar.slider("ATR 週期 (週)", 5, 20, 10)
+atr_ext_warn = st.sidebar.slider("ATR 乖離延伸警示倍數", 1.5, 5.0, 3.0, 0.5)
+pb_weeks = st.sidebar.slider("拉回測試回溯週數", 2, 6, 3)
 
 
 @st.cache_data(ttl=900)
@@ -43,14 +98,14 @@ def fetch_weekly_data(symbol: str, lookback: str) -> pd.DataFrame:
 def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
     data = df.copy()
 
-    # Moving Averages
+    # 移動平均線
     data["MA10"] = data["Close"].rolling(10).mean()
     data["MA20"] = data["Close"].rolling(20).mean()
     data["MA30"] = data["Close"].rolling(30).mean()
     data["MA40"] = data["Close"].rolling(40).mean()
     data["VolMA20"] = data["Volume"].rolling(20).mean()
 
-    # ATR & Extension from 10W MA
+    # ATR 與距離 10 週線乖離倍數
     high_low = data["High"] - data["Low"]
     high_close = (data["High"] - data["Close"].shift(1)).abs()
     low_close = (data["Low"] - data["Close"].shift(1)).abs()
@@ -58,7 +113,7 @@ def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
     data["ATR"] = tr.rolling(atr_len).mean()
     data["ATR_Ext"] = (data["Close"] - data["MA10"]) / data["ATR"]
 
-    # Slopes
+    # 30W / 40W 斜率
     ma30_slope = data["MA30"] - data["MA30"].shift(slope_lookback)
     ma40_slope = data["MA40"] - data["MA40"].shift(slope_lookback)
 
@@ -81,7 +136,7 @@ def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
             stages.append(3 if prev_trend == 2 else 1)
     data["Stage"] = stages
 
-    # Signals
+    # 關鍵訊號
     high_vol = data["Volume"] > (data["VolMA20"] * 1.5)
     data["S2_Breakout"] = (data["Stage"] == 2) & (data["Stage"].shift(1) != 2) & high_vol
 
@@ -94,12 +149,12 @@ def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
     raw_pb = (data["Stage"] == 2) & had_pb & touched_10w & held_support & ctrl_vol & (~data["S2_Breakout"])
     data["PB_10W"] = raw_pb & (~raw_pb.shift(1, fill_value=False))
 
-    # High-Volume Reversal Warning
+    # 爆量長黑反轉警訊
     bearish_rev = (data["Close"] < data["Open"]) & (data["Close"] < (data["High"] + data["Low"]) / 2)
     peak_vol_12w = data["Volume"].rolling(12).max()
     data["HVE_Warn"] = data["Stage"].isin([2, 3]) & (data["Volume"] >= peak_vol_12w) & bearish_rev & high_vol
 
-    # Relative Strength vs Benchmark
+    # 相對強弱 (RS)
     if not bench_df.empty:
         aligned_bench = bench_df["Close"].reindex(data.index, method="ffill")
         rs_raw = data["Close"] / aligned_bench
@@ -115,54 +170,60 @@ def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-# --- Main App Layout ---
-st.title("📈 Stage Analysis & Relative Strength Dashboard")
-st.caption(f"Weekly Trend Framework • Benchmark: **{benchmark}**")
+# --- 主畫面 ---
+stock_name = HK_CONNECT_STOCKS.get(ticker, "")
+display_title = f"{ticker} {stock_name}".strip()
+
+st.title("📈 港股通階段分析與相對強弱儀表板")
+st.caption(f"週線趨勢分析框架 • 目前標的：**{display_title}** • 相對強弱基準：**{benchmark}**")
 
 df_main = fetch_weekly_data(ticker, period)
 df_bench = fetch_weekly_data(benchmark, period)
 
 if df_main.empty:
-    st.error(f"Could not fetch data for **{ticker}**. Check the Yahoo Finance ticker format (e.g., `0700.HK`, `AAPL`).")
+    st.error(f"無法取得 **{ticker}** 的資料，請確認 Yahoo Finance 代號格式（例如 `0700.HK`）。")
     st.stop()
 
 analyzed = analyze_stages(df_main, df_bench)
 latest = analyzed.iloc[-1]
 
 stage_names = {
-    1: "Stage 1 (Basing)",
-    2: "Stage 2 (Uptrend)",
-    3: "Stage 3 (Topping)",
-    4: "Stage 4 (Downtrend)",
+    1: "Stage 1 (築底盤整)",
+    2: "Stage 2 (上升趨勢)",
+    3: "Stage 3 (頭部震盪)",
+    4: "Stage 4 (下降趨勢)",
 }
 
-# --- Top KPI Cards ---
+# --- 頂部指標摘要卡 ---
 col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Last Close", f"{latest['Close']:.2f}")
-col2.metric("Current Stage", stage_names[int(latest["Stage"])])
-ma_align = "Bullish (10 > 20)" if latest["MA10"] > latest["MA20"] else "Bearish (10 < 20)"
-col3.metric("10W / 20W Alignment", ma_align)
+col1.metric("最新週線收盤", f"{latest['Close']:.2f}")
+col2.metric("目前所處階段", stage_names[int(latest["Stage"])])
+ma_align = "多頭排列 (10 > 20)" if latest["MA10"] > latest["MA20"] else "空頭排列 (10 < 20)"
+col3.metric("10W / 20W 均線", ma_align)
 atr_ext_val = latest["ATR_Ext"]
 col4.metric(
-    "10W MA Extension",
+    "距 10W 均線乖離",
     f"{atr_ext_val:+.2f}x ATR" if pd.notna(atr_ext_val) else "N/A",
-    delta="Extended" if pd.notna(atr_ext_val) and atr_ext_val >= atr_ext_warn else "Normal",
+    delta="過度延伸" if pd.notna(atr_ext_val) and atr_ext_val >= atr_ext_warn else "正常區間",
     delta_color="inverse",
 )
 rs_bull = pd.notna(latest["RS_Index"]) and pd.notna(latest["RS_Slow"]) and (latest["RS_Index"] > latest["RS_Slow"])
-col5.metric(f"RS vs {benchmark}", "Outperforming" if rs_bull else "Underperforming")
+col5.metric(f"RS 強弱 (vs {benchmark})", "強於基準" if rs_bull else "弱於基準")
 
-# --- Interactive Plotly Chart ---
+# --- 互動式週線走勢與 RS 副圖 ---
 fig = make_subplots(
     rows=3,
     cols=1,
     shared_xaxes=True,
     vertical_spacing=0.03,
     row_heights=[0.62, 0.16, 0.22],
-    subplot_titles=(f"{ticker} Weekly Price & Stage Overlay", "Weekly Volume", f"Relative Strength vs {benchmark} (Indexed = 100)"),
+    subplot_titles=(
+        f"{display_title} 週線價格與階段分析",
+        "週成交量",
+        f"相對強弱線 RS vs {benchmark} (起始基準 = 100)",
+    ),
 )
 
-# Stage Background Shading
 stage_colors = {
     1: "rgba(150, 150, 150, 0.10)",
     2: "rgba(0, 200, 83, 0.14)",
@@ -188,7 +249,6 @@ for i in range(len(change_idx) - 1):
         col=1,
     )
 
-# Candlesticks & Moving Averages
 fig.add_trace(
     go.Candlestick(
         x=analyzed.index,
@@ -196,18 +256,17 @@ fig.add_trace(
         high=analyzed["High"],
         low=analyzed["Low"],
         close=analyzed["Close"],
-        name="Price",
+        name="週K線",
     ),
     row=1,
     col=1,
 )
 
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA10"], name="10W MA", line=dict(color="#00E5FF", width=1.2)), row=1, col=1)
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA20"], name="20W MA", line=dict(color="#FFD600", width=1.2)), row=1, col=1)
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA30"], name="30W MA", line=dict(color="#E040FB", width=2.2)), row=1, col=1)
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA40"], name="40W MA", line=dict(color="#FFFFFF", width=2.2)), row=1, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA10"], name="10週線", line=dict(color="#00E5FF", width=1.2)), row=1, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA20"], name="20週線", line=dict(color="#FFD600", width=1.2)), row=1, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA30"], name="30週線", line=dict(color="#E040FB", width=2.2)), row=1, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["MA40"], name="40週線", line=dict(color="#FFFFFF", width=2.2)), row=1, col=1)
 
-# Signal Markers
 s2_df = analyzed[analyzed["S2_Breakout"]]
 pb_df = analyzed[analyzed["PB_10W"]]
 hve_df = analyzed[analyzed["HVE_Warn"]]
@@ -217,10 +276,10 @@ fig.add_trace(
         x=s2_df.index,
         y=s2_df["Low"] * 0.96,
         mode="markers+text",
-        text=["S2 BO"] * len(s2_df),
+        text=["S2突破"] * len(s2_df),
         textposition="bottom center",
         marker=dict(symbol="triangle-up", size=11, color="#00E676"),
-        name="S2 Breakout",
+        name="S2突破",
     ),
     row=1,
     col=1,
@@ -231,10 +290,10 @@ fig.add_trace(
         x=pb_df.index,
         y=pb_df["Low"] * 0.97,
         mode="markers+text",
-        text=["10W PB"] * len(pb_df),
+        text=["10W拉回"] * len(pb_df),
         textposition="bottom center",
         marker=dict(symbol="circle", size=9, color="#00E5FF"),
-        name="10W Pullback",
+        name="10W拉回買點",
     ),
     row=1,
     col=1,
@@ -245,28 +304,26 @@ fig.add_trace(
         x=hve_df.index,
         y=hve_df["High"] * 1.03,
         mode="markers+text",
-        text=["HVE Rev"] * len(hve_df),
+        text=["爆量反轉"] * len(hve_df),
         textposition="top center",
         marker=dict(symbol="triangle-down", size=11, color="#FF9100"),
-        name="HVE Reversal",
+        name="爆量反轉警訊",
     ),
     row=1,
     col=1,
 )
 
-# Volume Subplot
 vol_colors = ["#00C853" if c >= o else "#FF5252" for c, o in zip(analyzed["Close"], analyzed["Open"])]
-fig.add_trace(go.Bar(x=analyzed.index, y=analyzed["Volume"], marker_color=vol_colors, name="Volume", showlegend=False), row=2, col=1)
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["VolMA20"], name="20W Vol MA", line=dict(color="#FFD600", width=1)), row=2, col=1)
+fig.add_trace(go.Bar(x=analyzed.index, y=analyzed["Volume"], marker_color=vol_colors, name="成交量", showlegend=False), row=2, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["VolMA20"], name="20週均量", line=dict(color="#FFD600", width=1)), row=2, col=1)
 
-# RS Subplot
 fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["RS_Index"], name=f"RS ({ticker}/{benchmark})", line=dict(color="#00E5FF", width=2)), row=3, col=1)
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["RS_Fast"], name="RS 8W MA", line=dict(color="#FFD600", width=1.2)), row=3, col=1)
-fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["RS_Slow"], name="RS 21W MA", line=dict(color="#E040FB", width=1.8)), row=3, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["RS_Fast"], name="RS 8週均線", line=dict(color="#FFD600", width=1.2)), row=3, col=1)
+fig.add_trace(go.Scatter(x=analyzed.index, y=analyzed["RS_Slow"], name="RS 21週均線", line=dict(color="#E040FB", width=1.8)), row=3, col=1)
 
 fig.update_layout(
     template="plotly_dark",
-    height=850,
+    height=840,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
     legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
@@ -275,39 +332,81 @@ fig.update_layout(
 
 st.plotly_chart(fig, use_container_width=True)
 
-# --- Watchlist Screener Section ---
-st.subheader(f"🔍 Weekly Stage Watchlist Screener (vs {benchmark})")
-tickers_list = [t.strip().upper() for t in watchlist_input.split(",") if t.strip()]
+# --- 港股通掃描器與訊號篩選 ---
+st.divider()
+st.subheader(f"🔍 港股通階段分析與訊號篩選器 (基準：{benchmark})")
 
-if tickers_list:
+fcol1, fcol2, fcol3, fcol4 = st.columns(4)
+only_stage2 = fcol1.checkbox("僅顯示 Stage 2 (上升趨勢)", value=False)
+only_pb10 = fcol2.checkbox("僅顯示 10W 拉回買點", value=False)
+only_s2_bo = fcol3.checkbox("僅顯示 S2 突破訊號", value=False)
+only_rs_bull = fcol4.checkbox("僅顯示 RS 強於大盤", value=False)
+
+if active_watchlist:
     rows = []
-    for sym in tickers_list:
-        w_df = fetch_weekly_data(sym, "2y")
-        if w_df.empty or len(w_df) < 42:
-            continue
-        res = analyze_stages(w_df, df_bench)
-        last_row = res.iloc[-1]
-        st_num = int(last_row["Stage"])
-        rs_status = (
-            "Bullish"
-            if (pd.notna(last_row["RS_Index"]) and pd.notna(last_row["RS_Slow"]) and last_row["RS_Index"] > last_row["RS_Slow"])
-            else "Weak"
-        )
-        rows.append(
-            {
-                "Ticker": sym,
-                "Close": round(float(last_row["Close"]), 2),
-                "Stage": stage_names[st_num],
-                "10W > 20W": "✅" if last_row["MA10"] > last_row["MA20"] else "❌",
-                "10W ATR Ext": round(float(last_row["ATR_Ext"]), 2) if pd.notna(last_row["ATR_Ext"]) else None,
-                f"RS vs {benchmark}": rs_status,
-                "10W Pullback Signal": "🔵 YES" if bool(last_row["PB_10W"]) else "-",
-                "S2 Breakout Signal": "🟢 YES" if bool(last_row["S2_Breakout"]) else "-",
-            }
-        )
+    with st.spinner("正在掃描港股通週線數據..."):
+        for sym in active_watchlist:
+            w_df = fetch_weekly_data(sym, "2y")
+            if w_df.empty or len(w_df) < 42:
+                continue
+            res = analyze_stages(w_df, df_bench)
+            last_row = res.iloc[-1]
+            st_num = int(last_row["Stage"])
+            is_rs_strong = (
+                pd.notna(last_row["RS_Index"])
+                and pd.notna(last_row["RS_Slow"])
+                and (last_row["RS_Index"] > last_row["RS_Slow"])
+            )
+            has_pb = bool(last_row["PB_10W"])
+            has_bo = bool(last_row["S2_Breakout"])
+
+            rows.append(
+                {
+                    "代號": sym,
+                    "名稱": HK_CONNECT_STOCKS.get(sym, "-"),
+                    "最新收盤": round(float(last_row["Close"]), 2),
+                    "stage_num": st_num,
+                    "目前階段": stage_names[st_num],
+                    "10W > 20W": "✅" if last_row["MA10"] > last_row["MA20"] else "❌",
+                    "10W ATR 乖離": round(float(last_row["ATR_Ext"]), 2) if pd.notna(last_row["ATR_Ext"]) else None,
+                    "rs_strong": is_rs_strong,
+                    f"RS vs {benchmark}": "強於基準" if is_rs_strong else "弱於基準",
+                    "has_pb": has_pb,
+                    "10W 拉回買點": "🔵 觸發" if has_pb else "-",
+                    "has_bo": has_bo,
+                    "S2 突破訊號": "🟢 觸發" if has_bo else "-",
+                }
+            )
 
     if rows:
         screener_df = pd.DataFrame(rows)
-        st.dataframe(screener_df, use_container_width=True, hide_index=True)
+
+        # 套用使用者勾選的篩選條件
+        if only_stage2:
+            screener_df = screener_df[screener_df["stage_num"] == 2]
+        if only_pb10:
+            screener_df = screener_df[screener_df["has_pb"]]
+        if only_s2_bo:
+            screener_df = screener_df[screener_df["has_bo"]]
+        if only_rs_bull:
+            screener_df = screener_df[screener_df["rs_strong"]]
+
+        display_cols = [
+            "代號",
+            "名稱",
+            "最新收盤",
+            "目前階段",
+            "10W > 20W",
+            "10W ATR 乖離",
+            f"RS vs {benchmark}",
+            "10W 拉回買點",
+            "S2 突破訊號",
+        ]
+
+        st.caption(f"符合篩選條件共 **{len(screener_df)}** 檔標的")
+        if not screener_df.empty:
+            st.dataframe(screener_df[display_cols], use_container_width=True, hide_index=True)
+        else:
+            st.info("目前清單中沒有同時符合上述勾選條件的股票，可取消部分勾選條件或切換至「全部港股通精選」查看。")
     else:
-        st.info("No valid watchlist data returned. Check ticker symbols.")
+        st.info("無法取得觀察清單資料，請檢查代號格式。")
