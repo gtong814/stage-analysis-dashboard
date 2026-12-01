@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import streamlit as st
@@ -19,8 +20,8 @@ st.set_page_config(
 if "last_manual_refresh" not in st.session_state:
     st.session_state["last_manual_refresh"] = None
 
-# --- 港股通代表股票字典（代號 -> 中文名稱） ---
-HK_CONNECT_STOCKS = {
+# --- 預設港股通代表股票字典（若未提供 CSV 時的備用清單） ---
+DEFAULT_HK_CONNECT_STOCKS = {
     "0700.HK": "騰訊控股",
     "9988.HK": "阿里巴巴-W",
     "3690.HK": "美團-W",
@@ -35,7 +36,7 @@ HK_CONNECT_STOCKS = {
     "9868.HK": "小鵬汽車-W",
     "0175.HK": "吉利汽車",
     "2382.HK": "舜宇光學科技",
-    "00340.HK": "潼關黃金",
+    "0340.HK": "潼關黃金",
     "0388.HK": "香港交易所",
     "2318.HK": "中國平安",
     "0939.HK": "建設銀行",
@@ -53,13 +54,49 @@ HK_CONNECT_STOCKS = {
     "9633.HK": "農夫山泉",
 }
 
-WATCHLIST_PRESETS = {
-    "全部港股通精選 (30檔)": list(HK_CONNECT_STOCKS.keys()),
-    "港股通科技與 AI": ["0700.HK", "9988.HK", "3690.HK", "1810.HK", "9888.HK", "9618.HK", "9999.HK", "1024.HK"],
-    "港股通新能源、晶片與資源": ["0981.HK", "1211.HK", "2015.HK", "9868.HK", "0175.HK", "2382.HK", "00340.HK"],
-    "港股通金融與高息中特估": ["0388.HK", "2318.HK", "0939.HK", "1398.HK", "0941.HK", "0883.HK", "1088.HK", "1299.HK", "0005.HK"],
-    "港股通醫藥與消費": ["2269.HK", "1801.HK", "0013.HK", "2020.HK", "2331.HK", "9633.HK"],
-}
+
+def normalize_hk_ticker(raw_code: str) -> str:
+    """將 00700 / 700 / 00700.HK 統一標準化為 Yahoo Finance 4位數格式 0700.HK"""
+    s = str(raw_code).strip().upper()
+    if s.endswith(".HK"):
+        s = s[:-3]
+    if s.isdigit():
+        num = int(s)
+        return f"{num:04d}.HK"
+    return f"{s}.HK" if not s.endswith(".HK") else s
+
+
+def parse_hk_connect_df(df: pd.DataFrame) -> dict:
+    """解析包含 code 與 name 欄位的 DataFrame 為 {ticker: name} 字典"""
+    cols_lower = {c.lower().strip(): c for c in df.columns}
+    code_col = next((cols_lower[k] for k in ["code", "ticker", "symbol", "代號", "股份代號", "证券代码"] if k in cols_lower), df.columns[0])
+    name_col = next((cols_lower[k] for k in ["name", "stock_name", "名稱", "股份名稱", "证券简称"] if k in cols_lower), df.columns[1] if len(df.columns) > 1 else df.columns[0])
+
+    stock_map = {}
+    for _, row in df.iterrows():
+        raw_c = str(row[code_col]).strip()
+        if not raw_c or raw_c.lower() == "nan":
+            continue
+        std_ticker = normalize_hk_ticker(raw_c)
+        std_name = str(row[name_col]).strip() if name_col != code_col else ""
+        if std_name.lower() == "nan":
+            std_name = ""
+        stock_map[std_ticker] = std_name
+    return stock_map
+
+
+@st.cache_data(ttl=3600)
+def load_repo_hk_connect_csv(filepath: str = "hk_connect_list.csv") -> dict:
+    if os.path.exists(filepath):
+        try:
+            df = pd.read_csv(filepath, dtype=str)
+            parsed = parse_hk_connect_df(df)
+            if parsed:
+                return parsed
+        except Exception:
+            pass
+    return DEFAULT_HK_CONNECT_STOCKS.copy()
+
 
 # --- 側邊欄設定 ---
 st.sidebar.header("⚙️ 圖表與港股通設定")
@@ -73,16 +110,39 @@ if st.sidebar.button("🔄 清除快取並重新抓取最新資料", use_contain
 if st.session_state["last_manual_refresh"]:
     st.sidebar.success(f"已重新抓取：{st.session_state['last_manual_refresh']}")
 
+# 載入港股通完整名單（優先讀取 GitHub 內的 hk_connect_list.csv 或網頁上傳檔案）
+hk_stock_map = load_repo_hk_connect_csv()
+
+uploaded_csv = st.sidebar.file_uploader("📂 上傳港股通名單 CSV (code, name)", type=["csv"])
+if uploaded_csv is not None:
+    try:
+        up_df = pd.read_csv(uploaded_csv, dtype=str)
+        uploaded_map = parse_hk_connect_df(up_df)
+        if uploaded_map:
+            hk_stock_map = uploaded_map
+            st.sidebar.success(f"已套用上傳名單：共 {len(hk_stock_map)} 檔")
+    except Exception as e:
+        st.sidebar.error(f"CSV 解析失敗：{e}")
+
+st.sidebar.info(f"📊 目前港股通資料庫總數：**{len(hk_stock_map)}** 檔")
+
+WATCHLIST_PRESETS = {
+    f"完整港股通資料庫 (共 {len(hk_stock_map)} 檔)": list(hk_stock_map.keys()),
+    "港股通科技與 AI": [t for t in ["0700.HK", "9988.HK", "3690.HK", "1810.HK", "9888.HK", "9618.HK", "9999.HK", "1024.HK"] if t in hk_stock_map] or ["0700.HK", "9988.HK", "3690.HK", "1810.HK"],
+    "港股通新能源、晶片與黃金": [t for t in ["0981.HK", "1211.HK", "2015.HK", "9868.HK", "0175.HK", "2382.HK", "0340.HK"] if t in hk_stock_map] or ["0981.HK", "1211.HK", "0340.HK"],
+    "港股通金融與高息中特估": [t for t in ["0388.HK", "2318.HK", "0939.HK", "1398.HK", "0941.HK", "0883.HK", "1088.HK", "1299.HK", "0005.HK"] if t in hk_stock_map] or ["0388.HK", "2318.HK", "0005.HK"],
+}
+
 preset_choice = st.sidebar.selectbox(
-    "快速選擇港股通清單",
+    "快速選擇掃描清單",
     options=list(WATCHLIST_PRESETS.keys()) + ["自訂輸入代號"],
     index=0,
 )
 
 if preset_choice != "自訂輸入代號":
     active_watchlist = WATCHLIST_PRESETS[preset_choice]
-    quick_options = [f"{sym} ({HK_CONNECT_STOCKS.get(sym, '')})" for sym in active_watchlist]
-    selected_label = st.sidebar.selectbox("選擇主圖分析標的", options=quick_options, index=0)
+    quick_options = [f"{sym} ({hk_stock_map.get(sym, '')})" for sym in active_watchlist]
+    selected_label = st.sidebar.selectbox("選擇主圖分析標的（支援輸入搜尋）", options=quick_options, index=0)
     ticker = selected_label.split(" ")[0]
 else:
     custom_raw = st.sidebar.text_area(
@@ -90,10 +150,10 @@ else:
         value="0700.HK, 9988.HK, 3690.HK, 1211.HK, 1810.HK, 0981.HK",
         height=80,
     )
-    active_watchlist = [t.strip().upper() for t in custom_raw.split(",") if t.strip()]
-    ticker = st.sidebar.text_input("輸入主圖分析代號", value="0700.HK").strip().upper()
+    active_watchlist = [normalize_hk_ticker(t) for t in custom_raw.split(",") if t.strip()]
+    ticker = normalize_hk_ticker(st.sidebar.text_input("輸入主圖分析代號", value="0700.HK"))
 
-benchmark = st.sidebar.text_input("RS 相對強弱基準標的", value="2800.HK").strip().upper()
+benchmark = normalize_hk_ticker(st.sidebar.text_input("RS 相對強弱基準標的", value="2800.HK"))
 period = st.sidebar.selectbox("歷史回溯區間", options=["2y", "3y", "5y", "10y"], index=2)
 
 st.sidebar.subheader("均線與訊號參數")
@@ -103,15 +163,51 @@ atr_ext_warn = st.sidebar.slider("ATR 乖離延伸警示倍數", 1.5, 5.0, 3.0, 
 pb_weeks = st.sidebar.slider("拉回測試回溯週數", 2, 6, 3)
 
 
-@st.cache_data(ttl=900)
-def fetch_weekly_data(symbol: str, lookback: str) -> pd.DataFrame:
+@st.cache_data(ttl=1800)
+def fetch_single_weekly(symbol: str, lookback: str) -> pd.DataFrame:
     df = yf.download(symbol, period=lookback, interval="1wk", auto_adjust=True, progress=False)
     if df.empty:
         return df
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    df = df.dropna(subset=["Close"]).copy()
-    return df
+    return df.dropna(subset=["Close"]).copy()
+
+
+@st.cache_data(ttl=1800)
+def fetch_batch_weekly(symbols: tuple, lookback: str = "2y") -> dict:
+    """批量並行下載多檔股票週線資料，大幅提升 500+ 檔港股通掃描速度"""
+    sym_list = list(symbols)
+    if not sym_list:
+        return {}
+    raw = yf.download(
+        sym_list,
+        period=lookback,
+        interval="1wk",
+        group_by="ticker",
+        auto_adjust=True,
+        threads=True,
+        progress=False,
+    )
+    result = {}
+    if raw.empty:
+        return result
+
+    if len(sym_list) == 1:
+        sym = sym_list[0]
+        df_one = raw.copy()
+        if isinstance(df_one.columns, pd.MultiIndex):
+            df_one.columns = df_one.columns.get_level_values(0)
+        df_one = df_one.dropna(subset=["Close"])
+        if not df_one.empty:
+            result[sym] = df_one
+        return result
+
+    for sym in sym_list:
+        if sym in raw.columns.get_level_values(0):
+            sub = raw[sym].dropna(subset=["Close"]).copy()
+            if not sub.empty:
+                result[sym] = sub
+    return result
 
 
 def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
@@ -190,19 +286,19 @@ def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
 
 
 # --- 主畫面 ---
-stock_name = HK_CONNECT_STOCKS.get(ticker, "")
+stock_name = hk_stock_map.get(ticker, "")
 display_title = f"{ticker} {stock_name}".strip()
 now_hkt = datetime.now(HK_TZ).strftime("%Y-%m-%d %H:%M HKT")
 
 st.title("📈 港股通階段分析與相對強弱儀表板")
 st.info(
     f"📢 **每日 17:00 HKT 資料更新**：系統排程於每天香港時間 **17:00** 更新港股通分析重點；"
-    f"如需即時同步最新市場數據，請點擊左側「**清除快取並重新抓取最新資料**」按鈕。（目前時間：{now_hkt}）"
+    f"目前資料庫共載入 **{len(hk_stock_map)}** 檔港股通標的。（目前時間：{now_hkt}）"
 )
 st.caption(f"週線趨勢分析框架 • 目前標的：**{display_title}** • 相對強弱基準：**{benchmark}**")
 
-df_main = fetch_weekly_data(ticker, period)
-df_bench = fetch_weekly_data(benchmark, period)
+df_main = fetch_single_weekly(ticker, period)
+df_bench = fetch_single_weekly(benchmark, period)
 
 if df_main.empty:
     st.error(f"無法取得 **{ticker}** 的資料，請確認 Yahoo Finance 代號格式（例如 `0700.HK`）。")
@@ -358,7 +454,7 @@ st.plotly_chart(fig, use_container_width=True)
 
 # --- 港股通掃描器與訊號篩選 ---
 st.divider()
-st.subheader(f"🔍 港股通階段分析與訊號篩選器 (基準：{benchmark})")
+st.subheader(f"🔍 港股通階段分析與訊號篩選器 (掃描範圍：{len(active_watchlist)} 檔 • 基準：{benchmark})")
 
 fcol1, fcol2, fcol3, fcol4 = st.columns(4)
 only_stage2 = fcol1.checkbox("僅顯示 Stage 2 (上升趨勢)", value=False)
@@ -368,10 +464,11 @@ only_rs_bull = fcol4.checkbox("僅顯示 RS 強於大盤", value=False)
 
 if active_watchlist:
     rows = []
-    with st.spinner("正在掃描港股通週線數據..."):
+    with st.spinner(f"正在批量掃描 {len(active_watchlist)} 檔港股通週線數據..."):
+        batch_data = fetch_batch_weekly(tuple(active_watchlist), "2y")
         for sym in active_watchlist:
-            w_df = fetch_weekly_data(sym, "2y")
-            if w_df.empty or len(w_df) < 42:
+            w_df = batch_data.get(sym)
+            if w_df is None or len(w_df) < 42:
                 continue
             res = analyze_stages(w_df, df_bench)
             last_row = res.iloc[-1]
@@ -387,7 +484,7 @@ if active_watchlist:
             rows.append(
                 {
                     "代號": sym,
-                    "名稱": HK_CONNECT_STOCKS.get(sym, "-"),
+                    "名稱": hk_stock_map.get(sym, "-"),
                     "最新收盤": round(float(last_row["Close"]), 2),
                     "stage_num": st_num,
                     "目前階段": stage_names[st_num],
@@ -426,10 +523,17 @@ if active_watchlist:
             "S2 突破訊號",
         ]
 
-        st.caption(f"符合篩選條件共 **{len(screener_df)}** 檔標的")
+        st.caption(f"符合篩選條件共 **{len(screener_df)}** 檔標的（成功取得週線數據共 {len(rows)} 檔）")
         if not screener_df.empty:
             st.dataframe(screener_df[display_cols], use_container_width=True, hide_index=True)
+            csv_bytes = screener_df[display_cols].to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="📥 下載目前篩選結果 CSV",
+                data=csv_bytes,
+                file_name=f"hk_connect_stage_scan_{datetime.now(HK_TZ).strftime('%Y%m%d')}.csv",
+                mime="text/csv",
+            )
         else:
-            st.info("目前清單中沒有同時符合上述勾選條件的股票，可取消部分勾選條件或切換至「全部港股通精選」查看。")
+            st.info("目前清單中沒有同時符合上述勾選條件的股票，可取消部分勾選條件或切換至「完整港股通資料庫」查看。")
     else:
-        st.info("無法取得觀察清單資料，請檢查代號格式。")
+        st.info("無法取得觀察清單資料，請檢查代號格式或稍後再試。")
