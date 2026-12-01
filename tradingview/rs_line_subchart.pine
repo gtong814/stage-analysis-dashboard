@@ -1,0 +1,35 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © tvstudy202211
+
+//@version=6
+indicator("Ted Zhang 相對強弱指標 (RS vs 2800.HK)", shorttitle="RS vs 2800", overlay=false)
+
+// --- 參數設定 ---
+benchSymbol = input.symbol("HKEX:2800", "基準標的 (Benchmark)")
+fastLen = input.int(8, "RS 快線週期 (預設 8 週)", minval=1)
+slowLen = input.int(21, "RS 慢線週期 (預設 21 週)", minval=1)
+showBg = input.bool(true, "顯示 RS 強弱背景底色")
+
+// --- 計算 RS 相對強弱 ---
+benchClose = request.security(benchSymbol, timeframe.period, close, barmerge.gaps_off, barmerge.lookahead_off)
+rsRaw = not na(benchClose) and benchClose != 0 ? close / benchClose : na
+
+var float baseVal = na
+if na(baseVal) and not na(rsRaw)
+    baseVal := rsRaw
+
+rsIndex = not na(baseVal) and baseVal != 0 and not na(rsRaw) ? (rsRaw / baseVal) * 100.0 : na
+rsFast = ta.sma(rsIndex, fastLen)
+rsSlow = ta.sma(rsIndex, slowLen)
+
+// --- 強弱狀態判斷 ---
+rsStrong = not na(rsIndex) and not na(rsFast) and not na(rsSlow) and (rsIndex > rsFast) and (rsFast >= rsSlow)
+rsWeak = not na(rsIndex) and not na(rsSlow) and (rsIndex < rsSlow)
+
+bgCol = showBg ? (rsStrong ? color.new(color.green, 88) : rsWeak ? color.new(color.red, 90) : color.new(color.gray, 93)) : na
+bgcolor(bgCol, title="RS 背景底色")
+
+// --- 繪製 RS 線與均線 ---
+plot(rsIndex, "RS 相對強弱線", color=color.new(color.aqua, 0), linewidth=2)
+plot(rsFast, "RS 快線", color=color.new(color.yellow, 0), linewidth=1)
+plot(rsSlow, "RS 慢線", color=color.new(color.fuchsia, 0), linewidth=2)
