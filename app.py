@@ -1,3 +1,5 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -5,12 +7,17 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+HK_TZ = ZoneInfo("Asia/Hong_Kong")
+
 st.set_page_config(
     page_title="港股通階段分析儀表板 | Stage Analysis",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+if "last_manual_refresh" not in st.session_state:
+    st.session_state["last_manual_refresh"] = None
 
 # --- 港股通代表股票字典（代號 -> 中文名稱） ---
 HK_CONNECT_STOCKS = {
@@ -28,6 +35,7 @@ HK_CONNECT_STOCKS = {
     "9868.HK": "小鵬汽車-W",
     "0175.HK": "吉利汽車",
     "2382.HK": "舜宇光學科技",
+    "00340.HK": "潼關黃金",
     "0388.HK": "香港交易所",
     "2318.HK": "中國平安",
     "0939.HK": "建設銀行",
@@ -36,23 +44,34 @@ HK_CONNECT_STOCKS = {
     "0883.HK": "中國海洋石油",
     "1088.HK": "中國神華",
     "1299.HK": "友邦保險",
+    "0005.HK": "匯豐控股",
     "2269.HK": "藥明生物",
     "1801.HK": "信達生物",
+    "0013.HK": "和黃醫藥",
     "2020.HK": "安踏體育",
     "2331.HK": "李寧",
     "9633.HK": "農夫山泉",
 }
 
 WATCHLIST_PRESETS = {
-    "全部港股通精選 (27檔)": list(HK_CONNECT_STOCKS.keys()),
+    "全部港股通精選 (30檔)": list(HK_CONNECT_STOCKS.keys()),
     "港股通科技與 AI": ["0700.HK", "9988.HK", "3690.HK", "1810.HK", "9888.HK", "9618.HK", "9999.HK", "1024.HK"],
-    "港股通新能源與硬科技": ["0981.HK", "1211.HK", "2015.HK", "9868.HK", "0175.HK", "2382.HK"],
-    "港股通金融與高息中特估": ["0388.HK", "2318.HK", "0939.HK", "1398.HK", "0941.HK", "0883.HK", "1088.HK", "1299.HK"],
-    "港股通醫藥與消費": ["2269.HK", "1801.HK", "2020.HK", "2331.HK", "9633.HK"],
+    "港股通新能源、晶片與資源": ["0981.HK", "1211.HK", "2015.HK", "9868.HK", "0175.HK", "2382.HK", "00340.HK"],
+    "港股通金融與高息中特估": ["0388.HK", "2318.HK", "0939.HK", "1398.HK", "0941.HK", "0883.HK", "1088.HK", "1299.HK", "0005.HK"],
+    "港股通醫藥與消費": ["2269.HK", "1801.HK", "0013.HK", "2020.HK", "2331.HK", "9633.HK"],
 }
 
 # --- 側邊欄設定 ---
 st.sidebar.header("⚙️ 圖表與港股通設定")
+st.sidebar.caption("🕒 排程提醒：每日 **17:00 HKT** 更新資料")
+
+if st.sidebar.button("🔄 清除快取並重新抓取最新資料", use_container_width=True):
+    st.cache_data.clear()
+    st.session_state["last_manual_refresh"] = datetime.now(HK_TZ).strftime("%Y-%m-%d %H:%M:%S HKT")
+    st.rerun()
+
+if st.session_state["last_manual_refresh"]:
+    st.sidebar.success(f"已重新抓取：{st.session_state['last_manual_refresh']}")
 
 preset_choice = st.sidebar.selectbox(
     "快速選擇港股通清單",
@@ -173,8 +192,13 @@ def analyze_stages(df: pd.DataFrame, bench_df: pd.DataFrame) -> pd.DataFrame:
 # --- 主畫面 ---
 stock_name = HK_CONNECT_STOCKS.get(ticker, "")
 display_title = f"{ticker} {stock_name}".strip()
+now_hkt = datetime.now(HK_TZ).strftime("%Y-%m-%d %H:%M HKT")
 
 st.title("📈 港股通階段分析與相對強弱儀表板")
+st.info(
+    f"📢 **每日 17:00 HKT 資料更新**：系統排程於每天香港時間 **17:00** 更新港股通分析重點；"
+    f"如需即時同步最新市場數據，請點擊左側「**清除快取並重新抓取最新資料**」按鈕。（目前時間：{now_hkt}）"
+)
 st.caption(f"週線趨勢分析框架 • 目前標的：**{display_title}** • 相對強弱基準：**{benchmark}**")
 
 df_main = fetch_weekly_data(ticker, period)
@@ -381,7 +405,6 @@ if active_watchlist:
     if rows:
         screener_df = pd.DataFrame(rows)
 
-        # 套用使用者勾選的篩選條件
         if only_stage2:
             screener_df = screener_df[screener_df["stage_num"] == 2]
         if only_pb10:
